@@ -18,7 +18,7 @@ rust-version = "1.96"
 
 [workspace.dependencies]
 # One public SDK authority, pinned for independently reproducible builds.
-cvd-indicator-sdk = { git = "https://github.com/k0Iry/cvd-core.git", rev = "810be626cf8f1c833dc714bb6e185eea5a3939f9" }
+cvd-indicator-sdk = { git = "https://github.com/k0Iry/cvd-core.git", rev = "299815ca5b6e8342118946f60dbd4b3f83306b38" }
 serde_json = "1.0"
 
 [profile.release]

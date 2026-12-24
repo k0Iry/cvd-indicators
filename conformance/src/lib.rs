@@ -47,6 +47,9 @@ pub const PUBLIC: [(&str, &str, &str); 5] = [
 ];
 /// Order-book operation (`BookSnapshot` body, `PriceLevels` result).
 pub const OP_BOOK: u32 = 4;
+/// Incremental order-book operation (`BookDelta` body, `PriceLevels` result);
+/// only for a plugin whose descriptor declares `context.book_delta`.
+pub const OP_BOOK_UPDATE: u32 = 5;
 
 /// Directory of the wasm-release artifacts: `CVD_WASM_DIR`, else
 /// `$CARGO_TARGET_DIR|<workspace>/target` + `wasm32-unknown-unknown/wasm-release`.
@@ -481,6 +484,7 @@ pub fn corpus() -> Vec<Case> {
     }
     out.extend(anchored_cases());
     out.extend(orderbook_cases());
+    out.extend(orderbook_delta_cases());
     out
 }
 
@@ -615,6 +619,223 @@ fn orderbook_cases() -> Vec<Case> {
             ],
         })
         .collect()
+}
+
+/// One absolute patch: `[price, base qty]`, best-first per side, qty 0 deletes.
+#[derive(Clone, Copy, Debug)]
+pub struct BookPatch {
+    pub label: &'static str,
+    pub seq: u64,
+    pub bids: &'static [[f64; 2]],
+    pub asks: &'static [[f64; 2]],
+}
+
+/// Eight levels per side, so `rows: 5` hides levels that deletions reveal.
+pub const BOOK_BIDS: [[f64; 2]; 8] = [
+    [100.4, 1.1],
+    [100.1, 0.2],
+    [99.9, 0.3],
+    [99.8, 0.1],
+    [99.3, 4.0],
+    [98.7, 5.5],
+    [98.2, 6.0],
+    [97.9, 7.0],
+];
+pub const BOOK_ASKS: [[f64; 2]; 8] = [
+    [100.6, 0.5],
+    [100.9, 0.1],
+    [101.2, 0.2],
+    [101.3, 0.3],
+    [101.8, 4.0],
+    [102.4, 5.0],
+    [102.9, 6.7],
+    [103.3, 7.0],
+];
+/// Consecutive patches over `BOOK_BIDS`/`BOOK_ASKS` starting at seq 100.
+/// Sequence numbers are opaque: they grow but are not contiguous.
+pub const BOOK_PATCHES: [BookPatch; 8] = [
+    BookPatch {
+        label: "metadata_only",
+        seq: 101,
+        bids: &[],
+        asks: &[],
+    },
+    BookPatch {
+        label: "opaque_skip_insert_replace",
+        seq: 1_000_000,
+        bids: &[[100.3, 0.7], [99.9, 0.9]],
+        asks: &[[100.7, 0.4]],
+    },
+    BookPatch {
+        label: "one_side_only",
+        seq: 1_000_007,
+        bids: &[],
+        asks: &[[101.2, 0.25]],
+    },
+    BookPatch {
+        label: "delete_best_and_interior",
+        seq: 1_000_008,
+        bids: &[[100.4, 0.0], [99.3, 0.0]],
+        asks: &[[100.6, 0.0], [101.3, 0.0]],
+    },
+    BookPatch {
+        label: "new_best_both",
+        seq: 1_000_020,
+        bids: &[[100.5, 2.5]],
+        asks: &[[100.6, 0.3]],
+    },
+    BookPatch {
+        label: "coverage_bid_in_ask_out",
+        seq: 1_000_021,
+        bids: &[[97.9, 0.0]],
+        asks: &[[104.1, 9.0]],
+    },
+    BookPatch {
+        label: "coverage_bid_out_ask_in",
+        seq: 1_000_022,
+        bids: &[[97.5, 8.0]],
+        asks: &[[103.3, 0.0], [104.1, 0.0]],
+    },
+    BookPatch {
+        label: "market_moves_through_old_bids",
+        seq: 1_000_500,
+        bids: &[[100.5, 0.0], [100.3, 0.0], [100.1, 0.0]],
+        asks: &[[100.4, 1.2]],
+    },
+];
+
+/// Host-side reference book: builds `OP_BOOK_UPDATE` bodies and, by a plain
+/// find/remove/sort merge independent of the SDK, the equivalent full
+/// `OP_BOOK` body after each patch. Coverage follows the outermost levels.
+#[derive(Clone, Debug)]
+pub struct BookScript {
+    symbol: String,
+    tick: Option<String>,
+    generation: u64,
+    seq: u64,
+    time: i64,
+    bids: Vec<[f64; 2]>,
+    asks: Vec<[f64; 2]>,
+}
+
+impl BookScript {
+    pub fn new(
+        symbol: &str,
+        generation: u64,
+        seq: u64,
+        tick: Option<&str>,
+        bids: &[[f64; 2]],
+        asks: &[[f64; 2]],
+    ) -> Self {
+        Self {
+            symbol: symbol.into(),
+            tick: tick.map(Into::into),
+            generation,
+            seq,
+            time: 1_700_000_000_000,
+            bids: bids.to_vec(),
+            asks: asks.to_vec(),
+        }
+    }
+
+    fn body(&self, bids: &[[f64; 2]], asks: &[[f64; 2]]) -> Value {
+        let mut v = json!({
+            "source": {"exchange": "binance", "market": "usdm", "symbol": self.symbol},
+            "base": self.symbol, "quote": "USDT", "generation": self.generation,
+            "seq": self.seq, "exchange_time_ms": self.time,
+            "bids": bids, "asks": asks,
+            "coverage": {
+                "bid_floor": self.bids[self.bids.len() - 1][0],
+                "ask_ceiling": self.asks[self.asks.len() - 1][0],
+            },
+        });
+        if let Some(t) = &self.tick {
+            v["tick_size"] = json!(t);
+        }
+        v
+    }
+
+    /// Full `BookSnapshot` of the current state.
+    pub fn snapshot(&self) -> Value {
+        self.body(&self.bids, &self.asks)
+    }
+
+    /// Advances the reference book and returns the matching `BookDelta`.
+    pub fn patch(&mut self, p: &BookPatch) -> Value {
+        fn merge(side: &mut Vec<[f64; 2]>, patch: &[[f64; 2]]) {
+            for l in patch {
+                let known = side.iter().any(|x| x[0] == l[0]);
+                assert!(known || l[1] != 0.0, "scripted delete of a missing level");
+                side.retain(|x| x[0] != l[0]);
+                if l[1] != 0.0 {
+                    side.push(*l);
+                }
+            }
+        }
+        let base_seq = self.seq;
+        merge(&mut self.bids, p.bids);
+        merge(&mut self.asks, p.asks);
+        self.bids.sort_by(|a, b| b[0].total_cmp(&a[0]));
+        self.asks.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        self.seq = p.seq;
+        self.time += 250;
+        let mut v = self.body(p.bids, p.asks);
+        v["base_seq"] = json!(base_seq);
+        v
+    }
+}
+
+/// `context.book_delta` as emitted by the real module; omitted means false.
+pub fn declares_book_delta(wasm: &str) -> bool {
+    let d: Value = serde_json::from_slice(&WasmPlugin::file(wasm).describe().1).unwrap();
+    d["context"]["book_delta"] == json!(true)
+}
+
+/// Real `OP_BOOK_UPDATE` chains, plus a source/generation reset through
+/// `OP_BOOK`. Emitted only when the module opts in: a module without
+/// `book_delta` (built against an older SDK, whose host has no such operation)
+/// keeps exactly the earlier corpus. Every step here must succeed; rejections
+/// are covered by the Rust tests.
+fn orderbook_delta_cases() -> Vec<Case> {
+    let (package, wasm, _) = PUBLIC[4];
+    if !declares_book_delta(wasm) {
+        return Vec::new();
+    }
+    let step = |label: String, op: u32, body: Value| Step {
+        label,
+        op,
+        body: body.to_string(),
+    };
+    let mut btc = BookScript::new("BTC", 1, 100, Some("0.1"), &BOOK_BIDS, &BOOK_ASKS);
+    let mut steps = vec![step("delta.init".into(), OP_BOOK, btc.snapshot())];
+    for p in &BOOK_PATCHES {
+        steps.push(step(
+            format!("delta.{}", p.label),
+            OP_BOOK_UPDATE,
+            btc.patch(p),
+        ));
+    }
+    let mut eth = BookScript::new("ETH", 2, 7, Some("0.1"), &BOOK_BIDS, &BOOK_ASKS);
+    steps.push(step("delta.reset.eth".into(), OP_BOOK, eth.snapshot()));
+    steps.push(step(
+        "delta.after_reset".into(),
+        OP_BOOK_UPDATE,
+        eth.patch(&BOOK_PATCHES[1]),
+    ));
+    [
+        r#"{"rows":5}"#,
+        r#"{"rows":5,"group":1.0,"unit":"quote"}"#,
+        r#"{"rows":5,"ticks":"5"}"#,
+    ]
+    .iter()
+    .map(|p| Case {
+        name: format!("orderbook delta {p}"),
+        package,
+        wasm,
+        params: (*p).into(),
+        steps: steps.clone(),
+    })
+    .collect()
 }
 
 /// UTC-anchored CVD with host period references: 1m day (history + live

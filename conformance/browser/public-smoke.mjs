@@ -49,7 +49,8 @@ const FAULT = process.env.CVD_SMOKE_FAULT || ''
 const RPC_TIMEOUT_MS = 30000
 const chrome = spawn(process.env.CVD_CHROMIUM || '/usr/bin/chromium', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu',
   '--no-first-run', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
-const chromeExited = new Promise(r => { if (chrome.exitCode !== null || chrome.signalCode !== null) r(); else chrome.once('exit', () => r()) })
+// 'close' = exited AND stderr pipe closed; registered before any kill.
+const chromeClosed = new Promise(r => chrome.once('close', () => r(true)))
 const withTimeout = (p, ms, what) => {
   let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${what} timed out after ${ms} ms`)), ms) })]).finally(() => clearTimeout(t))
 }
@@ -61,6 +62,10 @@ async function stopChrome () {
 }
 let result
 let ws
+let closeBrowser = null
+let faultSent = false
+let closedInTime = false
+let signalBeforeTeardown = null
 const t0 = Date.now()
 try {
   const wsUrl = await new Promise((resolve, reject) => {
@@ -93,9 +98,10 @@ try {
     ws.send(JSON.stringify({ id, method, params }))
     return withTimeout(p, RPC_TIMEOUT_MS, `cdp ${method}`).finally(() => pend.delete(id))
   }
+  closeBrowser = () => cdp('Browser.close')
   await cdp('Network.enable'); await cdp('Runtime.enable')
   await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/smoke.html` })
-  if (FAULT === 'kill-browser') chrome.kill('SIGKILL') // owned pid only
+  if (FAULT === 'kill-browser') faultSent = chrome.kill('SIGKILL') // owned pid only
   const deadline = Date.now() + 240000
   while (Date.now() < deadline) {
     const v = await cdp('Runtime.evaluate', { expression: 'JSON.stringify(window.__smoke || null)', returnByValue: true })
@@ -107,7 +113,12 @@ try {
   if (FAULT !== 'kill-browser') throw e
   result = { faultError: String(e.message || e) }
 } finally {
+  // Graceful close is best effort (the reply can be lost as the socket drops);
+  // teardown below remains the mandatory fallback and cleanup check.
+  if (FAULT !== 'kill-browser' && closeBrowser) await withTimeout(closeBrowser(), 5000, 'Browser.close').catch(() => {})
   try { ws && ws.close() } catch {}
+  if (faultSent || closeBrowser) closedInTime = await withTimeout(chromeClosed, 5000, 'chromium close').catch(() => false)
+  signalBeforeTeardown = chrome.signalCode // teardown may send its own SIGKILL
   await stopChrome()
 }
 assert.ok(cleanup && cleanup.ok, 'owned cleanup ' + JSON.stringify(cleanup))
@@ -115,7 +126,9 @@ if (FAULT === 'kill-browser') {
   const ms = Date.now() - t0
   assert.ok(result && result.faultError, 'killed browser must reject the pending run')
   assert.ok(ms < RPC_TIMEOUT_MS + 20000, `settled within bound (${ms} ms)`)
-  assert.ok(chrome.exitCode !== null || chrome.signalCode !== null, 'owned chromium exited')
+  assert.ok(faultSent, 'SIGKILL was injected into the owned chromium')
+  assert.ok(closedInTime, 'owned chromium and its stderr pipe closed before teardown')
+  assert.equal(signalBeforeTeardown, 'SIGKILL', 'owned chromium died from the injected SIGKILL')
   assert.ok(!fs.existsSync(profile), 'owned profile removed after exit')
   console.log(`HARNESS FAULT PASS: early browser death -> "${result.faultError}" in ${ms} ms; pid ${chrome.pid} exited (${chrome.signalCode || chrome.exitCode}); profile removed`)
   process.exit(0)

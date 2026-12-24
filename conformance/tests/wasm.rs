@@ -718,6 +718,257 @@ fn orderbook_wasm_tick_group_stage() {
     assert_ne!(m.create(br#"{"ticks":"2"}"#).0, STATUS_OK);
 }
 
+// ------------------------------------------ incremental order book (opt-in)
+
+const BOOK_WASM: &str = "cvd_indicator_orderbook.wasm";
+
+fn delta_book(tick: Option<&str>) -> BookScript {
+    BookScript::new("BTC", 3, 100, tick, &BOOK_BIDS, &BOOK_ASKS)
+}
+
+fn book_plugin(params: &str) -> WasmPlugin {
+    let mut m = WasmPlugin::file(BOOK_WASM);
+    assert_eq!(m.create(params.as_bytes()).0, STATUS_OK, "{params}");
+    m
+}
+
+fn send(m: &mut WasmPlugin, op: u32, body: &serde_json::Value) -> (i32, Vec<u8>) {
+    m.invoke(op, body.to_string().as_bytes())
+}
+
+/// Must succeed; returns the raw result bytes.
+fn send_ok(m: &mut WasmPlugin, op: u32, body: &serde_json::Value, at: &str) -> Vec<u8> {
+    let (s, out) = send(m, op, body);
+    assert_eq!(s, STATUS_OK, "{at}: {}", String::from_utf8_lossy(&out));
+    out
+}
+
+/// Must be refused with a status (a trap would panic in `invoke`).
+fn send_rejected(m: &mut WasmPlugin, op: u32, body: &serde_json::Value, at: &str) {
+    let (s, out) = send(m, op, body);
+    assert_ne!(s, STATUS_OK, "{at}: accepted");
+    if s == STATUS_ERROR {
+        serde_json::from_slice::<PluginError>(&out).unwrap();
+    }
+}
+
+/// Only the order book opts in; other descriptors omit the key and refuse op5.
+#[test]
+fn book_delta_is_declared_only_by_the_orderbook() {
+    for (_, file, id) in PUBLIC {
+        let mut m = WasmPlugin::file(file);
+        let d: serde_json::Value = serde_json::from_slice(&m.describe().1).unwrap();
+        if id == "orderbook" {
+            assert_eq!(d["context"]["book_delta"], true, "{id}");
+            continue;
+        }
+        assert!(d["context"].get("book_delta").is_none(), "{id}");
+        assert_eq!(m.create(b"{}").0, STATUS_OK);
+        let delta = delta_book(None).patch(&BOOK_PATCHES[0]);
+        send_rejected(&mut m, OP_BOOK_UPDATE, &delta, id);
+    }
+}
+
+/// Every op5 result is byte-identical to a full op4 of the same book on an
+/// independent instance, for every grouping mode and unit.
+#[test]
+fn orderbook_delta_matches_full_snapshot() {
+    for mode in [
+        r#""group":0.0"#,
+        r#""group":1.0"#,
+        r#""ticks":"1""#,
+        r#""ticks":"5""#,
+        r#""ticks":"10""#,
+    ] {
+        for unit in ["base", "quote"] {
+            let params = format!(r#"{{"rows":5,{mode},"unit":"{unit}"}}"#);
+            let mut inc = book_plugin(&params);
+            let mut full = book_plugin(&params);
+            let mut book = delta_book(Some("0.1"));
+            let mut last = send_ok(&mut inc, OP_BOOK, &book.snapshot(), &params);
+            for p in &BOOK_PATCHES {
+                let at = format!("{params} {}", p.label);
+                let got = send_ok(&mut inc, OP_BOOK_UPDATE, &book.patch(p), &at);
+                let want = send_ok(&mut full, OP_BOOK, &book.snapshot(), &at);
+                assert_eq!(
+                    String::from_utf8_lossy(&got),
+                    String::from_utf8_lossy(&want),
+                    "{at}"
+                );
+                if p.label == "metadata_only" {
+                    assert_eq!(got, last, "{at}: ladder unchanged");
+                }
+                last = got;
+            }
+            // A full snapshot of the same book on the patched instance agrees.
+            assert_eq!(
+                send_ok(&mut inc, OP_BOOK, &book.snapshot(), &params),
+                last,
+                "{params}: op4 after op5"
+            );
+        }
+    }
+}
+
+/// Hand-computed ladder after the whole chain, so an error shared by op4 and
+/// op5 cannot pass; without a tick size the exact mode is the same.
+#[test]
+fn orderbook_delta_chain_numeric_result() {
+    for tick in [None, Some("0.1")] {
+        let mut m = book_plugin(r#"{"rows":5}"#);
+        let mut book = delta_book(tick);
+        let mut out = send_ok(&mut m, OP_BOOK, &book.snapshot(), "init");
+        for p in &BOOK_PATCHES {
+            out = send_ok(&mut m, OP_BOOK_UPDATE, &book.patch(p), p.label);
+        }
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["best_bid"], 99.9);
+        assert_eq!(v["best_ask"], 100.4);
+        let rows: Vec<(f64, f64, f64)> = v["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let f = |k: &str| r[k].as_f64().unwrap();
+                (f("price"), f("bid"), f("ask"))
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (101.2, 0.0, 0.25),
+                (100.9, 0.0, 0.1),
+                (100.7, 0.0, 0.4),
+                (100.6, 0.0, 0.3),
+                (100.4, 0.0, 1.2),
+                (99.9, 0.9, 0.0),
+                (99.8, 0.1, 0.0),
+                (98.7, 5.5, 0.0),
+                (98.2, 6.0, 0.0),
+                (97.5, 8.0, 0.0),
+            ]
+        );
+    }
+}
+
+/// A refused delta drops the basis: the delta that was valid before it is
+/// refused too, until a full op4, after which patching works again.
+#[test]
+fn orderbook_bad_delta_resets_until_full_snapshot() {
+    use serde_json::json;
+    let bad: [(&str, &str, serde_json::Value); 13] = [
+        ("older base", "base_seq", json!(100)),
+        ("unknown base", "base_seq", json!(999)),
+        ("seq equals base", "seq", json!(101)),
+        ("generation", "generation", json!(4)),
+        (
+            "source",
+            "source",
+            json!({"exchange": "binance", "market": "usdm", "symbol": "ETH"}),
+        ),
+        ("base asset", "base", json!("ETH")),
+        ("quote asset", "quote", json!("USDC")),
+        ("tick changed", "tick_size", json!("0.01")),
+        ("delete missing", "bids", json!([[100.2, 0.0]])),
+        ("duplicate", "bids", json!([[100.3, 1.0], [100.3, 2.0]])),
+        ("order", "asks", json!([[100.9, 1.0], [100.7, 1.0]])),
+        ("negative", "asks", json!([[100.7, -1.0]])),
+        ("crossed", "bids", json!([[100.8, 1.0]])),
+    ];
+    let mut m = book_plugin(r#"{"rows":5,"group":1.0}"#);
+    let mut full = book_plugin(r#"{"rows":5,"group":1.0}"#);
+    for (what, key, value) in bad {
+        let mut book = delta_book(Some("0.1"));
+        send_ok(&mut m, OP_BOOK, &book.snapshot(), what);
+        send_ok(&mut m, OP_BOOK_UPDATE, &book.patch(&BOOK_PATCHES[0]), what);
+        let accepted = book.snapshot();
+        let good = book.patch(&BOOK_PATCHES[1]);
+        let mut broken = good.clone();
+        broken[key] = value;
+        send_rejected(&mut m, OP_BOOK_UPDATE, &broken, what);
+        send_rejected(&mut m, OP_BOOK_UPDATE, &good, what);
+        send_ok(&mut m, OP_BOOK, &accepted, what);
+        assert_eq!(
+            send_ok(&mut m, OP_BOOK_UPDATE, &good, what),
+            send_ok(&mut full, OP_BOOK, &book.snapshot(), what),
+            "{what}: recovery"
+        );
+    }
+}
+
+#[test]
+fn orderbook_delta_basis_lifecycle() {
+    let mut m = book_plugin(r#"{"rows":5,"group":50.0}"#);
+    let mut full = book_plugin(r#"{"rows":5,"group":50.0}"#);
+    let mut book = delta_book(Some("0.1"));
+    let init = book.snapshot();
+    let delta = book.patch(&BOOK_PATCHES[1]);
+    send_rejected(&mut m, OP_BOOK_UPDATE, &delta, "before any op4");
+
+    // A failed op4 leaves no basis behind, not even the previous one.
+    send_ok(&mut m, OP_BOOK, &init, "init");
+    let mut crossed = init.clone();
+    crossed["bids"][0][0] = 100.7.into();
+    send_rejected(&mut m, OP_BOOK, &crossed, "crossed op4");
+    send_rejected(&mut m, OP_BOOK_UPDATE, &delta, "after failed op4");
+
+    // op4 replaces source, generation and a higher seq without residue.
+    send_ok(&mut m, OP_BOOK, &init, "init again");
+    let mut eth = BookScript::new("ETH", 4, 7, Some("0.1"), &BOOK_BIDS[2..], &BOOK_ASKS[2..]);
+    assert_eq!(
+        send_ok(&mut m, OP_BOOK, &eth.snapshot(), "eth"),
+        send_ok(&mut full, OP_BOOK, &eth.snapshot(), "eth full")
+    );
+    send_ok(&mut m, OP_BOOK_UPDATE, &eth.patch(&BOOK_PATCHES[0]), "eth");
+    send_rejected(&mut m, OP_BOOK_UPDATE, &delta, "old source delta");
+
+    // A valid delta whose ladder the plugin itself refuses (bid 40 has no
+    // positive 50-wide bucket) fails like op4 does and also drops the basis.
+    send_ok(&mut m, OP_BOOK, &init, "init");
+    let mut low = delta_book(Some("0.1"));
+    let too_low = low.patch(&BookPatch {
+        label: "too_low",
+        seq: 101,
+        bids: &[[40.0, 1.0]],
+        asks: &[],
+    });
+    let (s, got) = send(&mut m, OP_BOOK_UPDATE, &too_low);
+    let (fs, want) = send(&mut full, OP_BOOK, &low.snapshot());
+    assert_eq!((s, fs), (STATUS_ERROR, STATUS_ERROR));
+    let code = |b: &[u8]| serde_json::from_slice::<PluginError>(b).unwrap().code;
+    assert_eq!(code(&got), codes::INVALID_PARAMS);
+    assert_eq!(code(&want), codes::INVALID_PARAMS);
+    send_rejected(&mut m, OP_BOOK_UPDATE, &delta, "after plugin error");
+
+    // Destroying the instance drops the basis; a new one starts from op4.
+    send_ok(&mut m, OP_BOOK, &init, "init");
+    m.destroy();
+    assert_eq!(m.create(br#"{"rows":5,"group":50.0}"#).0, STATUS_OK);
+    send_rejected(&mut m, OP_BOOK_UPDATE, &delta, "after re-create");
+    send_ok(&mut m, OP_BOOK, &init, "init");
+    assert_eq!(
+        send_ok(&mut m, OP_BOOK_UPDATE, &delta, "recovered"),
+        send_ok(&mut full, OP_BOOK, &book.snapshot(), "recovered full")
+    );
+}
+
+/// The browser corpus carries op5 exactly when the module opts in, and every
+/// delta step succeeds, so the Chromium smoke compares real ladders.
+#[test]
+fn corpus_carries_book_updates_only_when_declared() {
+    let cases: Vec<_> = corpus()
+        .into_iter()
+        .filter(|c| c.steps.iter().any(|s| s.op == OP_BOOK_UPDATE))
+        .collect();
+    assert_eq!(!cases.is_empty(), declares_book_delta(BOOK_WASM));
+    for c in &cases {
+        assert_eq!(c.steps[0].op, OP_BOOK, "{}: reload replays step 0", c.name);
+        for (s, o) in c.steps.iter().zip(replay(c).1) {
+            assert_eq!(o.status, STATUS_OK, "{} {}: {}", c.name, s.label, o.body);
+        }
+    }
+}
+
 // ------------------------------------------------ UTC-anchored CVD (opt-in)
 
 const MON: i64 = 1_794_787_200; // 2026-11-16 00:00 UTC, Monday
