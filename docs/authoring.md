@@ -27,7 +27,7 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-cvd-indicator-sdk = { git = "https://github.com/k0Iry/cvd-core.git", rev = "ffcb99ad6e87458d783e641f25eba491e541424b" }
+cvd-indicator-sdk = { git = "https://github.com/k0Iry/cvd-core.git", rev = "f76dff353a836631e64885c06db48eb36cd5f43e" }
 serde_json = "1.0"
 
 [profile.wasm-release]
@@ -101,6 +101,38 @@ shorter array.
   indicator. Return `PluginError` for expected failures.
 - Limits: module 16 MiB, input/output 32 MiB, memory 512 MiB, compute deadline
   (default 5 s). Exceeding them stops the indicator, not the chart.
+
+### Chart parameters and drawings
+
+Bar indicators can also declare these types:
+
+| Parameter (`ParamKind`) | Value | `ParamValues` getter |
+|---|---|---|
+| `Time` | whole UTC epoch seconds | `time` |
+| `Price` | finite number above 0 | `price` |
+| `Color` | `#RRGGBB`, delivered in lowercase | `color` |
+| `AnchorPoint` | one `{time, price}` chart point | `anchor_point` |
+
+| Output (`OutputKind`) | Return | Drawn as |
+|---|---|---|
+| `StyledLine` | `SeriesValues::Line` | solid, dashed or dotted line |
+| `Band` | `SeriesValues::DualRange` | filled band, `fill_opacity` 0–100 |
+| `Marker` | `SeriesValues::Line` | one glyph per non-null bar, at most 8 marker outputs |
+| `Readout` | `SeriesValues::Line` | text only, `precision` 0–8 decimals |
+
+- `color_param` on a line, band or marker names a declared `Color` parameter. It
+  changes the drawing only, never the values.
+- The host owns the form, chart picking and drawing; the plugin only receives values.
+- A picked time is the last second of its bar and may not exist on another
+  timeframe, so compare with `bar.time >= anchor.time`. It does not request more
+  history: return `None` if the anchor is older than the supplied bars.
+- **Host requirement:** the chart must run cvd-core at the SDK revision pinned above
+  or later. Older hosts reject a module that declares any of these types. Modules
+  using only the earlier types need no change.
+- The host also limits layout: 3 separate panes per indicator, and 5 panes and
+  64 series across all enabled indicators. Share a pane with `pane_group`.
+
+Full rules: cvd-core [chart vocabulary](https://github.com/k0Iry/cvd-core/blob/master/docs/plugin-api-v1.md#chart-vocabulary).
 
 ## 4. Test
 
