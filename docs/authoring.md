@@ -27,7 +27,7 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-cvd-indicator-sdk = { git = "https://github.com/k0Iry/cvd-core.git", rev = "f76dff353a836631e64885c06db48eb36cd5f43e" }
+cvd-indicator-sdk = { git = "https://github.com/k0Iry/cvd-core.git", rev = "b503028d4ace68528a67f7d0e71398f6f5206558" }
 serde_json = "1.0"
 
 [profile.wasm-release]

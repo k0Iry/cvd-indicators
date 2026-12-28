@@ -24,7 +24,13 @@ impl Indicator for Cvd {
             name: "Cumulative Volume Delta (CVD)".into(),
             description: "Established cumulative taker quote delta from the host (projection, not recomputed)".into(),
             abi: abi::ABI_VERSION,
-            context: ContextSpec { bars: 0, per_tf: Default::default(), periods: Vec::new(), ..ContextSpec::default() },
+            context: ContextSpec {
+                bars: 0,
+                per_tf: Default::default(),
+                periods: Vec::new(),
+                history_revision_invariant: true,
+                ..ContextSpec::default()
+            },
             params: vec![],
             inputs: vec![InputField::Cvd, InputField::AggregateCvd],
             outputs: vec![OutputSpec {
@@ -89,6 +95,7 @@ mod tests {
         d.validate().unwrap();
         assert_eq!(d, Cvd::descriptor());
         assert_eq!(d.context.max_bars(), 0, "projection needs no warm-up");
+        assert!(d.context.history_revision_invariant, "history must not depend on the request revision");
     }
 
     #[test]

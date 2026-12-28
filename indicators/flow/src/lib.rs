@@ -66,6 +66,7 @@ impl Indicator for Flow {
                 bars: 0,
                 per_tf: Default::default(),
                 periods: Vec::new(),
+                history_revision_invariant: true,
                 ..ContextSpec::default()
             },
             params: vec![],
@@ -138,7 +139,9 @@ mod tests {
 
     #[test]
     fn descriptor_is_valid() {
-        Flow::descriptor().validate().unwrap();
+        let d = Flow::descriptor();
+        d.validate().unwrap();
+        assert!(d.context.history_revision_invariant);
     }
 
     #[test]
