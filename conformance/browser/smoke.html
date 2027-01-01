@@ -42,6 +42,21 @@ try {
     }
     r.cases.push(out)
   }
+  // Drawing packages compute nothing: the host must admit each one and return the package it describes.
+  r.packages = []
+  for (const p of corpus.packages) {
+    const bytes = await get('/artifacts/' + p.wasm)
+    const rep = await host.validateModule(bytes)
+    step('validate.' + p.wasm, rep && rep.max_pages <= 8192, rep)
+    const id = inst++
+    const out = { wasm: p.wasm }
+    try {
+      const l = await host.load(id, bytes, '{}')
+      out.descriptor = JSON.stringify(l.descriptor)
+      host.disable(id)
+    } catch (e) { out.error = `${e.code} ${e.message}` }
+    r.packages.push(out)
+  }
   const s = host.stats()
   step('host.clean_after_run', s.running === 0 && s.waiters === 0 && s.timers === 0 && s.pending === 0, s)
 } catch (e) { step('exception', false, String(e && e.stack || e)) }

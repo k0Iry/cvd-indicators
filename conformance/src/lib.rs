@@ -45,6 +45,22 @@ pub const PUBLIC: [(&str, &str, &str); 5] = [
         "orderbook",
     ),
 ];
+/// Drawing packages published beside the indicators: (cargo package, crate
+/// directory, wasm file, package id). Each is a standalone crate with its own
+/// lock file and `release` profile. It declares tools and computes nothing, so
+/// the indicator corpus does not apply to it.
+pub const DRAWINGS: [(&str, &str, &str, &str); 1] = [(
+    "drawing-tools",
+    "examples/drawing-tools",
+    "drawing_tools.wasm",
+    "drawing_tools",
+)];
+
+/// Every published `.wasm` file: the indicators, then the drawing packages.
+pub fn release_wasm() -> Vec<&'static str> {
+    let indicators = PUBLIC.iter().map(|p| p.1);
+    indicators.chain(DRAWINGS.iter().map(|d| d.2)).collect()
+}
 /// Order-book operation (`BookSnapshot` body, `PriceLevels` result).
 pub const OP_BOOK: u32 = 4;
 /// Incremental order-book operation (`BookDelta` body, `PriceLevels` result);
@@ -969,5 +985,17 @@ pub fn corpus_json() -> Value {
             })).collect::<Vec<_>>(),
         }));
     }
-    json!({"format": "cvd-wasm-public-corpus/1", "cases": cases})
+    // Drawing packages have no steps: the host must admit each one and return
+    // the package it describes.
+    let mut packages = Vec::new();
+    for (package, _, file, _) in DRAWINGS {
+        let wasm = wasm_bytes(file);
+        let (status, described) = WasmPlugin::load(&wasm).describe();
+        assert_eq!(status, STATUS_OK);
+        packages.push(json!({
+            "package": package, "wasm": file, "wasm_sha256": sha256_hex(&wasm),
+            "descriptor": String::from_utf8(described).unwrap(),
+        }));
+    }
+    json!({"format": "cvd-wasm-public-corpus/1", "cases": cases, "packages": packages})
 }

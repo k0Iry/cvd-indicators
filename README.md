@@ -1,6 +1,6 @@
 # cvd-indicators
 
-Public CVD, Flow and Order Book indicators for the CVD browser chart, built with the [public SDK](https://github.com/k0Iry/cvd-sdk). Each indicator is a single `.wasm` file that you import in your
+Public CVD, Flow and Order Book indicators and the Drawing Tools package for the CVD browser chart, built with the [public SDK](https://github.com/k0Iry/cvd-sdk). Each one is a single `.wasm` file that you import in your
 browser — no plugin is installed or run on the server.
 
 ## Use
@@ -10,8 +10,9 @@ browser — no plugin is installed or run on the server.
    - [`cvd_indicator_cvd_anchored.wasm`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/cvd_indicator_cvd_anchored.wasm) — optional companion: CVD since the UTC day or week start (Monday 00:00 UTC), `cum(bar) − cum(boundary)`, where the boundary value is the host-supplied period reference (`context.periods`): the same scope's established cumulative (source `cvd_usdt` / aggregate `ac`) of the exact canonical bar ending at `start − 1`. No warm-up, so `utc_week` works on every timeframe including 1m (one boundary lookup per period, never a week of bars). If the boundary bar is absent, invalid or unknown, the period stays empty (never 0, never inferred from an earlier bar); an unavailable lookup leaves the indicator waiting rather than showing a guess. Requires a cvd-core host with period references. The plain CVD line is unchanged.
    - [`cvd_indicator_flow.wasm`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/cvd_indicator_flow.wasm) — per-bar delta histogram, buy/sell range and total volume.
    - [`cvd_indicator_orderbook.wasm`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/cvd_indicator_orderbook.wasm) — live price ladder for the BTC/ETH spot and perpetual sources the server offers (Binance, Coinbase): rows per side, optional price grouping (exact decimal buckets: bids round down, asks up) and base or quote (notional) units. An optional tick group (`off`/1/5/10 × the exchange tick size of the current market) takes precedence over the manual price group while selected, without changing it: `off` resumes the stored manual group (or exact levels at 0). If the market's tick size is unavailable, tick grouping reports an error rather than falling back to the manual group. It shows resting displayed liquidity of the selected source only, within the supplied depth (upstream limits apply; unknown beyond it), and hides all levels while the book is syncing or stale.
+   - [`drawing_tools.wasm`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/drawing_tools.wasm) — nine drawing tools, from trend lines to risk and reward zones. See [Drawing Tools](#drawing-tools).
 2. Optional: compare the downloaded files with [`SHA256SUMS`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/SHA256SUMS); [`manifest.json`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/manifest.json) names the source commit.
-3. In the chart click **Indicators → Import**, choose the file, then enable it.
+3. In the chart click **Indicators → Import**, choose the file, then enable it. Drawing Tools has nothing to enable: its tools appear in **Draw**.
 
 Imported indicators and their settings are stored in your browser for that
 site. If you clear site data or switch browser, import them again. CVD and Flow
@@ -31,16 +32,22 @@ Version v0.1.0 predates Order Book.
 
 ## Drawing Tools
 
-Build the [nine-tool package](examples/drawing-tools/src/lib.rs) from this repository root:
+`drawing_tools.wasm` is published with the indicators. Import it once and choose a tool in **Draw**.
+It needs a chart that supports drawing geometry; an older one refuses the file and changes nothing.
+
+Importing it again replaces the package and removes the drawings of this session, so save a
+screenshot first. Drawings are not kept across a reload either; the package is.
+
+To change a tool, edit [its declaration](examples/drawing-tools/src/lib.rs) and build the package from this repository root:
 
 ```sh
 cargo test --locked --manifest-path examples/drawing-tools/Cargo.toml
 cargo build --locked --manifest-path examples/drawing-tools/Cargo.toml --release --target wasm32-unknown-unknown
 ```
 
-Import `examples/drawing-tools/target/wasm32-unknown-unknown/release/drawing_tools.wasm` once.
-It is separate from the rolling indicator release. Save a screenshot before replacing the package:
-replacement removes drawings from this session. See the [geometry guide](https://github.com/k0Iry/cvd-sdk/blob/master/docs/drawing-geometry.md).
+Your build is `examples/drawing-tools/target/wasm32-unknown-unknown/release/drawing_tools.wasm`.
+It is a standalone crate with its own lock file; the release builds the same source with the same
+locked dependencies. See the [geometry guide](https://github.com/k0Iry/cvd-sdk/blob/master/docs/drawing-geometry.md).
 
 ## Build or write your own
 

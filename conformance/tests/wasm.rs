@@ -200,6 +200,68 @@ fn modules_match_the_cvd_wasm_v1_profile() {
     }
 }
 
+/// A drawing package meets the same module profile, describes a valid package
+/// of its declared tools, takes no parameters and computes nothing.
+#[test]
+fn drawing_packages_match_the_profile_and_declare_their_tools() {
+    const TOOLS: [&str; 9] = [
+        "Horizontal Line",
+        "Trend Line",
+        "Fibonacci Retracement",
+        "Parallel Channel",
+        "Risk Reward",
+        "Range Box",
+        "Fibonacci Extension",
+        "Two-Sided Channel",
+        "12-Level Ladder",
+    ];
+    for (_, _, file, id) in DRAWINGS {
+        let bytes = wasm_bytes(file);
+        assert!(bytes.len() <= 16 << 20, "{file} too large");
+        assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0", "{file}: core module v1");
+        let mut m = WasmPlugin::load(&bytes);
+        assert_eq!(m.abi, 1);
+        let max = m
+            .memory_max_pages()
+            .expect("declared memory maximum required");
+        assert!(max <= 8192, "{file}: max {max} pages");
+        assert!(m.memory_bytes() <= 256 * 65536, "{file}: initial memory");
+        let mut exports = m.exports.clone();
+        exports.sort();
+        let mut indicator = WasmPlugin::file(PUBLIC[0].1).exports;
+        indicator.sort();
+        assert_eq!(exports, indicator, "{file}: same exports as an indicator");
+
+        let (s, described) = m.describe();
+        assert_eq!(s, STATUS_OK);
+        let package: cvd_indicator_sdk::DrawingPackage = serde_json::from_slice(&described).unwrap();
+        package.validate().unwrap_or_else(|e| panic!("{file}: {}", e.message));
+        assert_eq!((package.id.as_str(), package.abi), (id, 1));
+        assert!(
+            serde_json::from_slice::<Descriptor>(&described).is_err(),
+            "{file}: a drawing package is not an indicator descriptor"
+        );
+        if id == "drawing_tools" {
+            let names: Vec<&str> = package.tools.iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(names, TOOLS, "{file}: tools in menu order");
+        }
+        // Describing is repeatable, also in a fresh instance.
+        assert_eq!(m.describe().1, described);
+        assert_eq!(WasmPlugin::load(&bytes).describe().1, described);
+
+        // No parameters, one instance, and no operation at all.
+        assert_eq!(m.create(br#"{"x":1}"#).0, STATUS_ERROR, "params are refused");
+        assert_eq!(m.create(b"{}").0, STATUS_OK);
+        assert_eq!(m.create(b"{}").0, STATUS_INVALID_ARGUMENT, "second create");
+        for op in [OP_HISTORY, OP_LIVE_INIT, OP_LIVE_UPDATE, OP_BOOK, OP_BOOK_UPDATE, 9] {
+            assert_eq!(m.invoke(op, b"{}").0, STATUS_INVALID_ARGUMENT, "op {op}");
+        }
+        m.destroy();
+        m.destroy();
+        assert_eq!(m.create(b"{}").0, STATUS_OK, "create after destroy");
+    }
+}
+
 #[test]
 fn cvd_projects_established_cumulative_values() {
     let mut r = P::new("cvd_indicator_cvd.wasm", "{}").unwrap();
