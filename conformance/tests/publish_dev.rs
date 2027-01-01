@@ -8,12 +8,13 @@ use std::process::Command;
 const SHA: &str = "1111111111111111111111111111111111111111";
 const OLD: &str = "0000000000000000000000000000000000000000";
 const STABLE: &str = "2222222222222222222222222222222222222222";
-const WASM: [&str; 5] = [
+const WASM: [&str; 6] = [
     "cvd_indicator_cvd.wasm",
     "cvd_indicator_cvd_anchored.wasm",
     "cvd_indicator_example_range.wasm",
     "cvd_indicator_flow.wasm",
     "cvd_indicator_orderbook.wasm",
+    "drawing_tools.wasm",
 ];
 
 fn root() -> PathBuf {
@@ -123,7 +124,7 @@ impl Env {
         walk(&self.p("mock"), &self.p("mock"), &mut m);
         m
     }
-    /// Write a consistent six-file dist into `dist/`.
+    /// Write a consistent eight-file dist into `dist/`.
     fn dist(&self, release: &str, commit: &str, sdk: &str, salt: &str) {
         use cvd_indicators_conformance::sha256_hex;
         let mut sums = String::new();

@@ -361,32 +361,35 @@ fn gate_uses_frozen_reference_host_and_exact_sdk_pin() {
     let release_pin = format!(r"/cvd-sdk\.git\?rev={SDK_REV}#{SDK_REV}$ ]]");
     assert!(job(&w, "release").contains(&release_pin), "release pin");
 
-    // the standalone example is tested and built, but never published
-    let drawing = step(gate, "Standalone drawing-tools example");
-    for need in [
-        "cd examples/drawing-tools\n",
-        "cargo test --locked",
-        "cargo build --locked --release --target wasm32-unknown-unknown",
-    ] {
+    // the standalone crate's own tests run here; the gate builds and packages it
+    let drawing = step(gate, "Drawing Tools package tests");
+    for need in ["cd examples/drawing-tools\n", "cargo test --locked"] {
         assert!(drawing.contains(need), "{need}");
     }
+    assert!(!drawing.contains("cargo build"), "built once, by the gate");
 }
 
-/// The exact public module set (conformance `PUBLIC`, which drives packaging)
-/// must agree with all three explicit release allowlists: gate upload,
-/// release download verification, and `gh release create` assets.
+/// The exact public module set (conformance `PUBLIC` and `DRAWINGS`, which
+/// drive packaging) must agree with every explicit release allowlist: gate
+/// upload, release download verification, `gh release create` assets, and the
+/// rolling `dev` publisher.
 #[test]
 fn release_allowlists_match_public_package_set_exactly() {
     use std::collections::BTreeSet;
     let w = workflow();
-    let mut want: BTreeSet<String> = cvd_indicators_conformance::PUBLIC
-        .iter()
-        .map(|(_, wasm, _)| wasm.to_string())
+    let mut want: BTreeSet<String> = cvd_indicators_conformance::release_wasm()
+        .into_iter()
+        .map(str::to_string)
         .collect();
     assert!(
         want.contains("cvd_indicator_orderbook.wasm"),
         "orderbook is public"
     );
+    assert!(
+        want.contains("drawing_tools.wasm"),
+        "Drawing Tools is public"
+    );
+    assert_eq!(want.len(), 6, "five indicators and one drawing package");
     want.insert("manifest.json".into());
     want.insert("SHA256SUMS".into());
     let names = |text: &str, prefix: &str| -> BTreeSet<String> {
@@ -428,4 +431,23 @@ fn release_allowlists_match_public_package_set_exactly() {
     // 3. published assets
     let publish = &release[release.find("gh release create").expect("publish")..];
     assert_eq!(names(publish, "dist/"), want, "publish allowlist");
+    // 4. the rolling dev publisher: its list, in the byte order `verify` compares
+    let script = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("scripts/publish-dev.sh"),
+    )
+    .unwrap();
+    let line = script
+        .lines()
+        .find(|l| l.starts_with("WASM=("))
+        .expect("publisher list");
+    let listed: Vec<&str> = line["WASM=(".len()..]
+        .trim_end_matches(')')
+        .split_whitespace()
+        .collect();
+    let mut wasm: Vec<&str> = cvd_indicators_conformance::release_wasm();
+    wasm.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    assert_eq!(listed, wasm, "dev publisher allowlist");
 }

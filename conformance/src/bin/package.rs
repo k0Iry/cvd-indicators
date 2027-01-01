@@ -4,9 +4,12 @@
 //!
 //! 1. Builds ONLY the public allowlist (`PUBLIC`) for wasm32-unknown-unknown
 //!    with `--profile wasm-release`, `--locked`, the 512 MiB memory maximum and
-//!    path remapping (no local/CI absolute paths inside the artifacts).
+//!    path remapping (no local/CI absolute paths inside the artifacts). Each
+//!    drawing package (`DRAWINGS`) is a standalone crate: it is built from its
+//!    own directory and lock file with its own `release` profile and the same
+//!    flags, and its lock must pin the same SDK source as the workspace.
 //! 2. Loads every artifact through the cvd-wasm v1 harness (ABI 1, exports,
-//!    declared memory max, descriptor id/version).
+//!    declared memory max, descriptor or drawing package id/version).
 //! 3. Writes `<OUT_DIR>/{<file>.wasm, manifest.json, SHA256SUMS}` (+ the
 //!    `.cvd-public-dist` ownership marker): exactly the files that may be
 //!    published. Nothing else from target/ is ever copied.
@@ -21,7 +24,9 @@
 //! `local-override` and refused unless `--allow-local-sdk` is given; a release
 //! must use the immutable public cvd-sdk git pin. `source.commit` is read from
 //! the checkout itself; `--version` refuses a checkout with modified tracked files.
-use cvd_indicators_conformance::{dist, sha256_hex, WasmPlugin, PUBLIC, STATUS_OK};
+use cvd_indicators_conformance::{
+    dist, release_wasm, sha256_hex, WasmPlugin, DRAWINGS, PUBLIC, STATUS_OK,
+};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,8 +34,9 @@ use std::process::Command;
 const SDK_GIT: &str = "https://github.com/k0Iry/cvd-sdk.git";
 const MAX_MEMORY_FLAG: &str = "link-arg=--max-memory=536870912";
 
-fn sdk_source(root: &Path) -> Option<String> {
-    let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("Cargo.lock");
+/// SDK source line of the `Cargo.lock` in `dir`.
+fn sdk_source(dir: &Path) -> Option<String> {
+    let lock = std::fs::read_to_string(dir.join("Cargo.lock")).expect("Cargo.lock");
     let mut in_sdk = false;
     for l in lock.lines() {
         if l == "[[package]]" {
@@ -98,9 +104,8 @@ fn main() {
         std::process::exit(2);
     }
 
-    let allowed: Vec<&str> = PUBLIC
-        .iter()
-        .map(|p| p.1)
+    let allowed: Vec<&str> = release_wasm()
+        .into_iter()
         .chain(["manifest.json", "SHA256SUMS"])
         .collect();
     let result = dist::install(&out, &allowed, || {
@@ -141,6 +146,41 @@ fn main() {
         let st = cargo.status().expect("spawn cargo");
         assert!(st.success(), "wasm build failed");
 
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("target"));
+        // Standalone drawing packages: own manifest, lock and `release` profile,
+        // same flags, and a target directory of their own below the shared one.
+        for (package, dir, _, _) in DRAWINGS {
+            let mut cargo = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+            cargo.current_dir(&root);
+            if let Some(p) = &sdk_override {
+                cargo.arg(format!(
+                    "--config=patch.\"{SDK_GIT}\".cvd-indicator-sdk.path=\"{p}\""
+                ));
+            }
+            cargo.args([
+                "build",
+                "--locked",
+                "--release",
+                "--target",
+                "wasm32-unknown-unknown",
+            ]);
+            cargo
+                .arg("--manifest-path")
+                .arg(root.join(dir).join("Cargo.toml"));
+            cargo.arg("--target-dir").arg(target.join(package));
+            cargo
+                .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
+                .env_remove("RUSTFLAGS");
+            let st = cargo.status().expect("spawn cargo");
+            assert!(st.success(), "{package}: wasm build failed");
+            assert!(
+                sdk_override.is_some() || sdk_source(&root.join(dir)) == sdk_source(&root),
+                "{dir}/Cargo.lock must pin the same SDK source as the workspace"
+            );
+        }
+
         let source = match (&sdk_override, sdk_source(&root)) {
             (Some(_), _) | (None, None) => {
                 assert!(allow_local, "SDK is a local override; release packaging requires the public git pin (or pass --allow-local-sdk for development)");
@@ -161,23 +201,36 @@ fn main() {
             "a release (--version) must be packaged from a clean git checkout: {provenance}"
         );
 
-        let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| root.join("target"));
         let wasm_dir = target.join("wasm32-unknown-unknown/wasm-release");
         let mut files: dist::Files = Vec::new();
         let mut artifacts = Vec::new();
         let mut sums = String::new();
-        for (package, file, id) in PUBLIC {
-            let bytes = std::fs::read(wasm_dir.join(file)).expect("artifact");
+        let indicators = PUBLIC
+            .iter()
+            .map(|&(package, file, id)| (package, file, id, wasm_dir.join(file), false));
+        let drawings = DRAWINGS.iter().map(|&(package, _, file, id)| {
+            let built = target.join(package).join("wasm32-unknown-unknown/release");
+            (package, file, id, built.join(file), true)
+        });
+        for (package, file, id, path, drawing) in indicators.chain(drawings) {
+            let bytes = std::fs::read(&path).expect("artifact");
             let mut m = WasmPlugin::load(&bytes);
             assert_eq!(m.abi, 1, "{file}: wasm abi");
             let max = m.memory_max_pages().expect("declared memory max");
             assert!(max <= 8192);
             let (s, d) = m.describe();
             assert_eq!(s, STATUS_OK);
-            let d: cvd_indicator_sdk::Descriptor = serde_json::from_slice(&d).unwrap();
-            assert_eq!(d.id, id);
+            // What the module describes: an indicator, or a package of drawing tools.
+            let (kind, described_id, name, version, descriptor_abi) = if drawing {
+                let p: cvd_indicator_sdk::DrawingPackage = serde_json::from_slice(&d).unwrap();
+                p.validate()
+                    .unwrap_or_else(|e| panic!("{file}: {}", e.message));
+                ("drawing_package", p.id, p.name, p.version, p.abi)
+            } else {
+                let d: cvd_indicator_sdk::Descriptor = serde_json::from_slice(&d).unwrap();
+                ("indicator", d.id, d.name, d.version, d.abi)
+            };
+            assert_eq!(described_id, id);
             let text = String::from_utf8_lossy(&bytes);
             for leak in [
                 root.to_string_lossy().as_ref(),
@@ -192,8 +245,8 @@ fn main() {
             files.push((file.to_string(), bytes.clone()));
             sums.push_str(&format!("{sha}  {file}\n"));
             artifacts.push(json!({
-                "file": file, "package": package, "id": d.id, "name": d.name, "version": d.version,
-                "descriptor_abi": d.abi, "wasm_abi": m.abi, "max_memory_pages": max, "bytes": bytes.len(), "sha256": sha,
+                "file": file, "package": package, "kind": kind, "id": described_id, "name": name, "version": version,
+                "descriptor_abi": descriptor_abi, "wasm_abi": m.abi, "max_memory_pages": max, "bytes": bytes.len(), "sha256": sha,
             }));
         }
         let manifest = json!({

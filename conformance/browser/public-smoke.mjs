@@ -3,7 +3,7 @@
 // compares every numeric value bit-for-bit with the corpus expectations
 // (computed by the same .wasm under the Rust harness, which the temporary
 // native-oracle test ties to the retired native runner).
-//   CVD_WASM_DIR       dir with cvd_indicator_*.wasm (required)
+//   CVD_WASM_DIR       dir with the packaged .wasm files (required)
 //   CVD_WASM_HOST_DIR  dir with host-bridge.js, plugin-worker.js, cvd_browser_host.wasm (required)
 //   CVD_CORPUS         corpus.json from `cargo run -p cvd-indicators-conformance --bin corpus` (required)
 //   CVD_CHROMIUM       default /usr/bin/chromium
@@ -24,7 +24,7 @@ const HERE = path.dirname(new URL(import.meta.url).pathname)
 const { CVD_WASM_DIR: WASM, CVD_WASM_HOST_DIR: HOST, CVD_CORPUS: CORPUS } = process.env
 assert.ok(WASM && HOST && CORPUS, 'CVD_WASM_DIR, CVD_WASM_HOST_DIR and CVD_CORPUS are required')
 const corpus = JSON.parse(fs.readFileSync(CORPUS, 'utf8'))
-const allowed = new Set(corpus.cases.map(c => c.wasm))
+const allowed = new Set([...corpus.cases, ...corpus.packages].map(c => c.wasm))
 const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.html': 'text/html' }
 const routes = (u) => {
   if (u === '/smoke.html') return path.join(HERE, 'smoke.html')
@@ -179,5 +179,14 @@ corpus.cases.forEach((c, ci) => {
   const g0 = got.steps[0]
   assert.equal(got.reloaded, g0.ok ? g0.text : 'ERR ' + g0.code, `${c.name}: reload recomputes identically`)
 })
+// A drawing package is admitted by the host, which returns exactly the package the module describes.
+assert.ok(corpus.packages.length > 0, 'the corpus names the drawing packages')
+assert.equal(result.packages.length, corpus.packages.length)
+corpus.packages.forEach((p, i) => {
+  const got = result.packages[i]
+  assert.equal(got.wasm, p.wasm)
+  assert.equal(got.error, undefined, `${p.wasm}: load ${got.error}`)
+  assert.equal(got.descriptor, JSON.stringify(JSON.parse(p.descriptor)), `${p.wasm}: package`)
+})
 assert.deepEqual(external, [], 'no non-loopback network requests')
-console.log(`PUBLIC BROWSER SMOKE PASS: ${corpus.cases.length} cases, ${okSteps} outputs (${textIdentical} byte-identical text), ${numbers} numeric values bit-identical, ${errSteps} rejections matched, 0 external requests`)
+console.log(`PUBLIC BROWSER SMOKE PASS: ${corpus.cases.length} cases, ${corpus.packages.length} drawing package admitted, ${okSteps} outputs (${textIdentical} byte-identical text), ${numbers} numeric values bit-identical, ${errSteps} rejections matched, 0 external requests`)

@@ -4,7 +4,7 @@
 #   scripts/publish-dev.sh <DIST_DIR>      (run from the repository checkout)
 # Env: GITHUB_SHA, GITHUB_REPOSITORY, GH_TOKEN. Tools: git gh jq sha256sum.
 #
-# Publishes only if <DIST_DIR> is exactly the six allowlisted files, every hash
+# Publishes only if <DIST_DIR> is exactly the eight allowlisted files, every hash
 # matches, and manifest.json names release `dev`, this commit and this
 # checkout's Cargo.lock SDK pin; and only while this commit is still the remote
 # master head (checked first and again right before promotion; stale -> exit 0,
@@ -27,7 +27,8 @@ DIST="$(cd "${1:?usage: publish-dev.sh <DIST_DIR>}" && pwd)"
 R="repos/$GITHUB_REPOSITORY"
 TAG=dev
 STAGE="dev-staging-$GITHUB_SHA"
-WASM=(cvd_indicator_cvd.wasm cvd_indicator_cvd_anchored.wasm cvd_indicator_example_range.wasm cvd_indicator_flow.wasm cvd_indicator_orderbook.wasm)
+# In `LC_ALL=C sort` order, as `verify` compares it.
+WASM=(cvd_indicator_cvd.wasm cvd_indicator_cvd_anchored.wasm cvd_indicator_example_range.wasm cvd_indicator_flow.wasm cvd_indicator_orderbook.wasm drawing_tools.wasm)
 SET="SHA256SUMS ${WASM[*]} manifest.json"
 LOCK_SDK=$(awk '$0=="name = \"cvd-indicator-sdk\""{f=1;next} f&&/^source = /{gsub(/^source = "|"$/,"");print;exit}' Cargo.lock)
 [[ "$LOCK_SDK" =~ ^git\+https://github\.com/k0Iry/cvd-sdk\.git\?rev=[0-9a-f]{40}#[0-9a-f]{40}$ ]] || { echo "unexpected SDK pin '$LOCK_SDK'" >&2; exit 1; }
