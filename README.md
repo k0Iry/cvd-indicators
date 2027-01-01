@@ -63,7 +63,7 @@ cargo build --locked --profile wasm-release --target wasm32-unknown-unknown \
 Local checks: `scripts/public-gate.sh /tmp/cvd-public-gate` (needs Rust, Node 22
 and `jq`). The real-Chromium smoke runs only when `CVD_WASM_HOST_DIR` points to a
 cvd-core host bundle; set `CVD_REQUIRE_BROWSER=1` to fail instead of skip.
-CI uses a frozen ABI v1 reference host (three checksum-verified files from an existing public image, not the current application). No Core checkout is required.
+CI uses a [frozen ABI v1 reference host](https://github.com/k0Iry/cvd-sdk/releases/tag/abi-v1-host-944c09a): three checksum-verified files from revision `944c09a63d13dc8bca5c0cac724ae9992e78ba7d`, published as a cvd-sdk pre-release. It is a fixed reference, not the current host, and is independent of the SDK crate pin. No host checkout or container image is required.
 Formal releases come from `vX.Y.Z` tags on `master`.
 
 To write your own indicator, follow the [authoring guide](docs/authoring.md).
