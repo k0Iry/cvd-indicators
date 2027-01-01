@@ -30,30 +30,47 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust toolchain (rust-toolchain.toml, incl. wasm32-unknown-unknown)
         run: rustup show
-      - name: Resolve the immutable public SDK pin
+      - name: Verify the exact public SDK pin (metadata and lock)
         shell: bash
         run: |
           set -euo pipefail
-          SOURCE=$(cargo metadata --locked --format-version 1 --no-deps | jq -r '.packages[] | select(.name == "cvd-indicator-cvd") | .dependencies[] | select(.name == "cvd-indicator-sdk") | .source')
-          CORE_REV=$(printf '%s' "$SOURCE" | jq -Rr 'capture("rev=(?<rev>[0-9a-f]{40})").rev')
-          echo "CORE_REV=$CORE_REV" >> "$GITHUB_ENV"
-      - name: Checkout public cvd-core at the same pin (browser host only)
-        uses: actions/checkout@v4
-        with:
-          repository: k0Iry/cvd-core
-          ref: ${{ env.CORE_REV }}
-          path: .core
-          persist-credentials: false
-      - name: Build the actual cvd-core browser host
+          REV=22239e0d6db6b9dd6be141ee0405c55a733d9718
+          SDK="git+https://github.com/k0Iry/cvd-sdk.git?rev=$REV"
+          for dir in . examples/drawing-tools; do
+            cargo metadata --locked --format-version 1 --no-deps --manifest-path "$dir/Cargo.toml" \
+              | jq -e --arg s "$SDK" '[.packages[].dependencies[] | select(.name == "cvd-indicator-sdk") | .source] | unique == [$s]'
+            test "$(grep -F 'github.com/k0Iry/' "$dir/Cargo.lock" | sort -u)" = "source = \"$SDK#$REV\""
+          done
+      # Frozen public ABI v1 reference (an old version), not a claim about the
+      # current host. Only three hashed static files are used; nothing is run.
+      - name: Extract the frozen public ABI v1 reference host (never started)
         shell: bash
         run: |
           set -euo pipefail
-          cd .core
-          cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p cvd-browser-host --target-dir "$RUNNER_TEMP/core-target"
-          mkdir -p "$RUNNER_TEMP/wasm-host"
-          cp static/wasm-host/host-bridge.js static/wasm-host/plugin-worker.js "$RUNNER_TEMP/core-target/wasm32-unknown-unknown/wasm-release/cvd_browser_host.wasm" "$RUNNER_TEMP/wasm-host/"
-          echo "CVD_WASM_HOST_DIR=$RUNNER_TEMP/wasm-host" >> "$GITHUB_ENV"
-          echo "CVD_CHROMIUM=$(command -v google-chrome || command -v chromium)" >> "$GITHUB_ENV"
+          IMAGE=ghcr.io/k0iry/cvd-core@sha256:d006b9c9b75eab94c72fb5f62d2b9bdd6494d27cd6a6266d144c3004c88b324b
+          HOST_DIR="$RUNNER_TEMP/wasm-host"
+          mkdir "$HOST_DIR"
+          docker pull --platform linux/arm64 "$IMAGE"
+          CID=$(docker create --platform linux/arm64 "$IMAGE")
+          trap 'docker rm "$CID" >/dev/null' EXIT
+          for f in cvd_browser_host.wasm host-bridge.js plugin-worker.js; do
+            docker cp "$CID:/app/static/wasm-host/$f" "$HOST_DIR/$f"
+          done
+          (cd "$HOST_DIR" && sha256sum --check --strict) <<'SUMS'
+          d9024f42dbaf52b77078a295e6f61aaabb7ba8f2c9cd042853aa1c352e168dfe  cvd_browser_host.wasm
+          5c322a201b013906b80fd231bc09c645ae9e93f45a97c950ff56b989daba9609  host-bridge.js
+          9d349db33c5eb3ee77ca885bfcfbb0e86b9b474e1b61a90246ec39e4c1c7c43d  plugin-worker.js
+          SUMS
+          CHROMIUM=$(command -v google-chrome || command -v chromium)
+          echo "CVD_WASM_HOST_DIR=$HOST_DIR" >> "$GITHUB_ENV"
+          echo "CVD_CHROMIUM=$CHROMIUM" >> "$GITHUB_ENV"
+      - name: Standalone drawing-tools example (not a release asset)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd examples/drawing-tools
+          cargo test --locked --target-dir "$RUNNER_TEMP/drawing-tools"
+          cargo build --locked --release --target wasm32-unknown-unknown --target-dir "$RUNNER_TEMP/drawing-tools"
       - name: Public gate (unit, package, wasm conformance, real Chromium)
         env:
           CVD_REQUIRE_BROWSER: '1'
@@ -129,7 +146,7 @@ jobs:
         run: |
           set -euo pipefail
           SDK=$(awk '$0=="name = \"cvd-indicator-sdk\""{f=1;next} f&&/^source = /{gsub(/^source = "|"$/,"");print;exit}' Cargo.lock)
-          [[ "$SDK" =~ ^git\+https://github\.com/k0Iry/cvd-core\.git\?rev=[0-9a-f]{40}#[0-9a-f]{40}$ ]]
+          [[ "$SDK" =~ ^git\+https://github\.com/k0Iry/cvd-sdk\.git\?rev=22239e0d6db6b9dd6be141ee0405c55a733d9718#22239e0d6db6b9dd6be141ee0405c55a733d9718$ ]]
           cd dist
           test "$(ls | sort | tr '\n' ' ')" = "SHA256SUMS cvd_indicator_cvd.wasm cvd_indicator_cvd_anchored.wasm cvd_indicator_example_range.wasm cvd_indicator_flow.wasm cvd_indicator_orderbook.wasm manifest.json "
           sha256sum -c SHA256SUMS

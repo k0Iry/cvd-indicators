@@ -19,14 +19,14 @@
 //! The SDK source is read from Cargo.lock. A local development override
 //! (`CVD_SDK_PATH`, which adds a Cargo `[patch]` via `--config`) is recorded as
 //! `local-override` and refused unless `--allow-local-sdk` is given; a release
-//! must use the immutable public cvd-core git pin. `source.commit` is read from
+//! must use the immutable public cvd-sdk git pin. `source.commit` is read from
 //! the checkout itself; `--version` refuses a checkout with modified tracked files.
 use cvd_indicators_conformance::{dist, sha256_hex, WasmPlugin, PUBLIC, STATUS_OK};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SDK_GIT: &str = "https://github.com/k0Iry/cvd-core.git";
+const SDK_GIT: &str = "https://github.com/k0Iry/cvd-sdk.git";
 const MAX_MEMORY_FLAG: &str = "link-arg=--max-memory=536870912";
 
 fn sdk_source(root: &Path) -> Option<String> {
@@ -149,7 +149,7 @@ fn main() {
             (None, Some(s)) => {
                 assert!(
                     s.starts_with(&format!("git+{SDK_GIT}?rev=")),
-                    "SDK must come from the immutable public cvd-core git pin, got {s}"
+                    "SDK must come from the immutable public cvd-sdk git pin, got {s}"
                 );
                 s
             }
