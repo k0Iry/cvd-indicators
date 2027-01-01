@@ -42,19 +42,17 @@ jobs:
             test "$(grep -F 'github.com/k0Iry/' "$dir/Cargo.lock" | sort -u)" = "source = \"$SDK#$REV\""
           done
       # Frozen public ABI v1 reference (an old version), not a claim about the
-      # current host. Only three hashed static files are used; nothing is run.
-      - name: Extract the frozen public ABI v1 reference host (never started)
+      # current host and independent of the SDK crate pin above. Only three
+      # static files from a public cvd-sdk pre-release, pinned by the hashes below.
+      - name: Fetch and verify frozen ABI v1 reference host
         shell: bash
         run: |
           set -euo pipefail
-          IMAGE=ghcr.io/k0iry/cvd-core@sha256:d006b9c9b75eab94c72fb5f62d2b9bdd6494d27cd6a6266d144c3004c88b324b
+          BASE=https://github.com/k0Iry/cvd-sdk/releases/download/abi-v1-host-944c09a
           HOST_DIR="$RUNNER_TEMP/wasm-host"
           mkdir "$HOST_DIR"
-          docker pull --platform linux/arm64 "$IMAGE"
-          CID=$(docker create --platform linux/arm64 "$IMAGE")
-          trap 'docker rm "$CID" >/dev/null' EXIT
           for f in cvd_browser_host.wasm host-bridge.js plugin-worker.js; do
-            docker cp "$CID:/app/static/wasm-host/$f" "$HOST_DIR/$f"
+            curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 2 --max-time 60 --output "$HOST_DIR/$f" "$BASE/$f"
           done
           (cd "$HOST_DIR" && sha256sum --check --strict) <<'SUMS'
           d9024f42dbaf52b77078a295e6f61aaabb7ba8f2c9cd042853aa1c352e168dfe  cvd_browser_host.wasm

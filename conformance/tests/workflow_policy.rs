@@ -275,50 +275,73 @@ fn step<'a>(job: &'a str, name: &str) -> &'a str {
     &rest[..end.map_or(rest.len(), |i| i + 2)]
 }
 
-/// The browser host comes only from the frozen public ABI v1 reference image
-/// (an old version, not the current host): pinned, hashed, never started.
+/// The browser host comes only from the frozen public ABI v1 reference release
+/// (an old version, not the current host): one fixed URL, every file hashed.
 /// The SDK is the only source dependency, at one exact public commit.
 #[test]
 fn gate_uses_frozen_reference_host_and_exact_sdk_pin() {
-    const DIGEST: &str = "d006b9c9b75eab94c72fb5f62d2b9bdd6494d27cd6a6266d144c3004c88b324b";
     const SDK_REV: &str = "22239e0d6db6b9dd6be141ee0405c55a733d9718";
     const HOST_SUMS: [&str; 3] = [
         "d9024f42dbaf52b77078a295e6f61aaabb7ba8f2c9cd042853aa1c352e168dfe  cvd_browser_host.wasm",
         "5c322a201b013906b80fd231bc09c645ae9e93f45a97c950ff56b989daba9609  host-bridge.js",
         "9d349db33c5eb3ee77ca885bfcfbb0e86b9b474e1b61a90246ec39e4c1c7c43d  plugin-worker.js",
     ];
-    const DOCKER: [&str; 4] = [
-        r#"docker pull --platform linux/arm64 "$IMAGE""#,
-        r#"CID=$(docker create --platform linux/arm64 "$IMAGE")"#,
-        r#"trap 'docker rm "$CID" >/dev/null' EXIT"#,
-        r#"docker cp "$CID:/app/static/wasm-host/$f" "$HOST_DIR/$f""#,
-    ];
+    const HOST_STEP: &str = r#"      - name: Fetch and verify frozen ABI v1 reference host
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://github.com/k0Iry/cvd-sdk/releases/download/abi-v1-host-944c09a
+          HOST_DIR="$RUNNER_TEMP/wasm-host"
+          mkdir "$HOST_DIR"
+          for f in cvd_browser_host.wasm host-bridge.js plugin-worker.js; do
+            curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 2 --max-time 60 --output "$HOST_DIR/$f" "$BASE/$f"
+          done
+          (cd "$HOST_DIR" && sha256sum --check --strict) <<'SUMS'
+          d9024f42dbaf52b77078a295e6f61aaabb7ba8f2c9cd042853aa1c352e168dfe  cvd_browser_host.wasm
+          5c322a201b013906b80fd231bc09c645ae9e93f45a97c950ff56b989daba9609  host-bridge.js
+          9d349db33c5eb3ee77ca885bfcfbb0e86b9b474e1b61a90246ec39e4c1c7c43d  plugin-worker.js
+          SUMS
+          CHROMIUM=$(command -v google-chrome || command -v chromium)
+          echo "CVD_WASM_HOST_DIR=$HOST_DIR" >> "$GITHUB_ENV"
+          echo "CVD_CHROMIUM=$CHROMIUM" >> "$GITHUB_ENV"
+"#;
     let w = workflow();
     let gate = job(&w, "gate");
 
-    // no host source checkout or compilation, no credentials, no soft failures
+    // no host source checkout or compilation, no container images, no
+    // credentials, no soft failures
     assert_eq!(gate.matches("actions/checkout@").count(), 1);
     for no in [
         "repository:",
         "k0Iry/cvd-core",
         "cvd-browser-host",
         "continue-on-error",
+        "docker",
+        "ghcr.io",
+        "container:",
     ] {
         assert!(!w.contains(no), "workflow must not contain {no}");
     }
     assert!(!gate.contains("token") && !gate.contains("secrets."));
 
-    // one digest-pinned image; the complete list of container commands
-    let host = step(gate, "Extract the frozen public ABI v1 reference host");
-    let image = format!("IMAGE=ghcr.io/k0iry/cvd-core@sha256:{DIGEST}\n");
-    assert!(host.contains(&image), "reference digest");
-    assert_eq!(w.matches("ghcr.io/").count(), 1);
-    let docker: Vec<&str> = w
-        .lines()
-        .map(str::trim)
-        .filter(|l| l.contains("docker "))
-        .collect();
-    assert_eq!(docker, DOCKER, "never started or mounted");
+    // the complete step, literally: one fixed public release, one download
+    // command, hashes before export; only YAML comments may follow it
+    let host = step(gate, "Fetch and verify frozen ABI v1 reference host");
+    let tail = host.strip_prefix(HOST_STEP).expect("exact host step");
+    assert!(tail.lines().all(|l| l.starts_with("      # ")), "{tail}");
+
+    // no other download, host or environment export anywhere in the gate
+    for (what, n) in [
+        ("curl ", 1),
+        ("wget ", 0),
+        ("gh api", 0),
+        ("gh release", 0),
+        ("releases/download/", 1),
+        ("CVD_WASM_HOST_DIR", 1),
+        ("GITHUB_ENV", 2),
+    ] {
+        assert_eq!(gate.matches(what).count(), n, "{what}");
+    }
 
     // fail closed: exactly three files, all hashed before anything is exported
     let (before, rest) = host.split_once("<<'SUMS'\n").expect("heredoc");
