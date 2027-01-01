@@ -4,7 +4,7 @@ An indicator is a Rust crate compiled to a standalone WebAssembly module.
 Users import the `.wasm` locally in the chart; the browser runs it in an
 isolated Worker with **no imports** (no DOM, network, storage, clock or JS).
 It computes outputs from bars or order-book snapshots supplied by the host. The normative contract
-is cvd-core [`docs/plugin-wasm-v1.md`](https://github.com/k0Iry/cvd-core/blob/master/docs/plugin-wasm-v1.md).
+is cvd-sdk [`docs/plugin-wasm-v1.md`](https://github.com/k0Iry/cvd-sdk/blob/master/docs/plugin-wasm-v1.md).
 
 ## 1. Create a standalone crate
 
@@ -27,7 +27,7 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-cvd-indicator-sdk = { git = "https://github.com/k0Iry/cvd-core.git", rev = "b503028d4ace68528a67f7d0e71398f6f5206558" }
+cvd-indicator-sdk = { git = "https://github.com/k0Iry/cvd-sdk.git", rev = "22239e0d6db6b9dd6be141ee0405c55a733d9718" }
 serde_json = "1.0"
 
 [profile.wasm-release]
@@ -126,13 +126,12 @@ Bar indicators can also declare these types:
 - A picked time is the last second of its bar and may not exist on another
   timeframe, so compare with `bar.time >= anchor.time`. It does not request more
   history: return `None` if the anchor is older than the supplied bars.
-- **Host requirement:** the chart must run cvd-core at the SDK revision pinned above
-  or later. Older hosts reject a module that declares any of these types. Modules
+- **Host requirement:** the chart must support the declared chart vocabulary. SDK and host revisions are independent. Older hosts reject a module that declares any of these types. Modules
   using only the earlier types need no change.
 - The host also limits layout: 3 separate panes per indicator, and 5 panes and
   64 series across all enabled indicators. Share a pane with `pane_group`.
 
-Full rules: cvd-core [chart vocabulary](https://github.com/k0Iry/cvd-core/blob/master/docs/plugin-api-v1.md#chart-vocabulary).
+Full rules: cvd-sdk [chart vocabulary](https://github.com/k0Iry/cvd-sdk/blob/master/docs/plugin-api-v1.md#chart-vocabulary).
 
 ## 4. Test
 

@@ -265,6 +265,113 @@ fn permissions_and_assets_are_bounded() {
     assert!(!w.contains("cvd-indicators-private"), "no private repo");
 }
 
+/// Text of one named step inside a job block.
+fn step<'a>(job: &'a str, name: &str) -> &'a str {
+    let start = job
+        .find(&format!("      - name: {name}"))
+        .unwrap_or_else(|| panic!("step {name}"));
+    let rest = &job[start..];
+    let end = rest[1..].find("\n      - ");
+    &rest[..end.map_or(rest.len(), |i| i + 2)]
+}
+
+/// The browser host comes only from the frozen public ABI v1 reference image
+/// (an old version, not the current host): pinned, hashed, never started.
+/// The SDK is the only source dependency, at one exact public commit.
+#[test]
+fn gate_uses_frozen_reference_host_and_exact_sdk_pin() {
+    const DIGEST: &str = "d006b9c9b75eab94c72fb5f62d2b9bdd6494d27cd6a6266d144c3004c88b324b";
+    const SDK_REV: &str = "22239e0d6db6b9dd6be141ee0405c55a733d9718";
+    const HOST_SUMS: [&str; 3] = [
+        "d9024f42dbaf52b77078a295e6f61aaabb7ba8f2c9cd042853aa1c352e168dfe  cvd_browser_host.wasm",
+        "5c322a201b013906b80fd231bc09c645ae9e93f45a97c950ff56b989daba9609  host-bridge.js",
+        "9d349db33c5eb3ee77ca885bfcfbb0e86b9b474e1b61a90246ec39e4c1c7c43d  plugin-worker.js",
+    ];
+    const DOCKER: [&str; 4] = [
+        r#"docker pull --platform linux/arm64 "$IMAGE""#,
+        r#"CID=$(docker create --platform linux/arm64 "$IMAGE")"#,
+        r#"trap 'docker rm "$CID" >/dev/null' EXIT"#,
+        r#"docker cp "$CID:/app/static/wasm-host/$f" "$HOST_DIR/$f""#,
+    ];
+    let w = workflow();
+    let gate = job(&w, "gate");
+
+    // no host source checkout or compilation, no credentials, no soft failures
+    assert_eq!(gate.matches("actions/checkout@").count(), 1);
+    for no in [
+        "repository:",
+        "k0Iry/cvd-core",
+        "cvd-browser-host",
+        "continue-on-error",
+    ] {
+        assert!(!w.contains(no), "workflow must not contain {no}");
+    }
+    assert!(!gate.contains("token") && !gate.contains("secrets."));
+
+    // one digest-pinned image; the complete list of container commands
+    let host = step(gate, "Extract the frozen public ABI v1 reference host");
+    let image = format!("IMAGE=ghcr.io/k0iry/cvd-core@sha256:{DIGEST}\n");
+    assert!(host.contains(&image), "reference digest");
+    assert_eq!(w.matches("ghcr.io/").count(), 1);
+    let docker: Vec<&str> = w
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.contains("docker "))
+        .collect();
+    assert_eq!(docker, DOCKER, "never started or mounted");
+
+    // fail closed: exactly three files, all hashed before anything is exported
+    let (before, rest) = host.split_once("<<'SUMS'\n").expect("heredoc");
+    let (sums, after) = rest.split_once("          SUMS\n").expect("SUMS end");
+    for need in [
+        "set -euo pipefail\n",
+        "for f in cvd_browser_host.wasm host-bridge.js plugin-worker.js; do\n",
+        r#"(cd "$HOST_DIR" && sha256sum --check --strict)"#,
+    ] {
+        assert!(before.contains(need), "{need}");
+    }
+    let sums: Vec<&str> = sums.lines().map(str::trim).collect();
+    assert_eq!(sums, HOST_SUMS);
+    assert!(!before.contains("GITHUB_ENV"), "verify before export");
+
+    // a real Chromium is mandatory for the gate's browser smoke
+    for need in [
+        "CHROMIUM=$(command -v google-chrome || command -v chromium)\n",
+        r#"echo "CVD_WASM_HOST_DIR=$HOST_DIR" >> "$GITHUB_ENV""#,
+        r#"echo "CVD_CHROMIUM=$CHROMIUM" >> "$GITHUB_ENV""#,
+    ] {
+        assert!(after.contains(need), "{need}");
+    }
+    let smoke = step(gate, "Public gate");
+    assert!(smoke.contains("CVD_REQUIRE_BROWSER: '1'"));
+    assert!(smoke.contains("run: scripts/public-gate.sh"));
+
+    // exact SDK commit: metadata and lock in the gate, lock again at release
+    let pin = step(gate, "Verify the exact public SDK pin");
+    let rev = format!("REV={SDK_REV}\n");
+    assert!(pin.contains(&rev), "SDK commit");
+    for need in [
+        r#"SDK="git+https://github.com/k0Iry/cvd-sdk.git?rev=$REV""#,
+        "for dir in . examples/drawing-tools; do",
+        "unique == [$s]",
+        r#"= "source = \"$SDK#$REV\"""#,
+    ] {
+        assert!(pin.contains(need), "{need}");
+    }
+    let release_pin = format!(r"/cvd-sdk\.git\?rev={SDK_REV}#{SDK_REV}$ ]]");
+    assert!(job(&w, "release").contains(&release_pin), "release pin");
+
+    // the standalone example is tested and built, but never published
+    let drawing = step(gate, "Standalone drawing-tools example");
+    for need in [
+        "cd examples/drawing-tools\n",
+        "cargo test --locked",
+        "cargo build --locked --release --target wasm32-unknown-unknown",
+    ] {
+        assert!(drawing.contains(need), "{need}");
+    }
+}
+
 /// The exact public module set (conformance `PUBLIC`, which drives packaging)
 /// must agree with all three explicit release allowlists: gate upload,
 /// release download verification, and `gh release create` assets.

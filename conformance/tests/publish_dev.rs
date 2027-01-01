@@ -404,7 +404,7 @@ fn failed_rollback_leaves_nothing_unverified_public() {
 #[test]
 fn invalid_inputs_and_ambiguity_fail_closed_without_writes() {
     let sdk = lock_sdk();
-    let foreign_sdk = sdk.replace("k0Iry/cvd-core", "evil/cvd-core");
+    let foreign_sdk = sdk.replace("k0Iry/cvd-sdk", "evil/cvd-sdk");
     type Case = (&'static str, Box<dyn Fn(&Env)>);
     let cases: Vec<Case> = vec![
         (

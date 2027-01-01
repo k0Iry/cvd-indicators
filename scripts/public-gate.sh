@@ -3,7 +3,7 @@
 #   scripts/public-gate.sh <OUT_DIR>
 # Env:
 #   CVD_SDK_PATH        LOCAL-ONLY development override of the SDK (an unpublished
-#                       cvd-core checkout's crates/indicator-sdk). Never commit it.
+#                       cvd-sdk checkout's crates/indicator-sdk). Never commit it.
 #   CVD_WASM_HOST_DIR   dir with cvd-core host-bridge.js, plugin-worker.js and
 #                       cvd_browser_host.wasm -> enables the real-Chromium smoke
 #   CVD_REQUIRE_BROWSER=1  fail instead of skipping when CVD_WASM_HOST_DIR is unset
@@ -17,7 +17,7 @@ CFG=()
 PKG=()
 if [[ -n "${CVD_SDK_PATH:-}" ]]; then
   echo "!! LOCAL-ONLY SDK override: $CVD_SDK_PATH (artifacts are not publishable)"
-  CFG=("--config=patch.\"https://github.com/k0Iry/cvd-core.git\".cvd-indicator-sdk.path=\"$CVD_SDK_PATH\"")
+  CFG=("--config=patch.\"https://github.com/k0Iry/cvd-sdk.git\".cvd-indicator-sdk.path=\"$CVD_SDK_PATH\"")
   PKG=(--allow-local-sdk)
 fi
 if [[ -n "${CVD_RELEASE_VERSION:-}" ]]; then PKG+=(--version "$CVD_RELEASE_VERSION"); fi

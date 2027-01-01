@@ -1,7 +1,6 @@
 # cvd-indicators
 
-Public CVD, Flow and Order Book indicators for the [cvd-core](https://github.com/k0Iry/cvd-core)
-browser chart. Each indicator is a single `.wasm` file that you import in your
+Public CVD, Flow and Order Book indicators for the CVD browser chart, built with the [public SDK](https://github.com/k0Iry/cvd-sdk). Each indicator is a single `.wasm` file that you import in your
 browser — no plugin is installed or run on the server.
 
 ## Use
@@ -30,6 +29,19 @@ Version v0.1.0 predates Order Book.
 `cvd_indicator_example_range.wasm` in the same release is an **author example**
 (rolling high/low midline and range width). Regular users don't need it.
 
+## Drawing Tools
+
+Build the [nine-tool package](examples/drawing-tools/src/lib.rs) from this repository root:
+
+```sh
+cargo test --locked --manifest-path examples/drawing-tools/Cargo.toml
+cargo build --locked --manifest-path examples/drawing-tools/Cargo.toml --release --target wasm32-unknown-unknown
+```
+
+Import `examples/drawing-tools/target/wasm32-unknown-unknown/release/drawing_tools.wasm` once.
+It is separate from the rolling indicator release. Save a screenshot before replacing the package:
+replacement removes drawings from this session. See the [geometry guide](https://github.com/k0Iry/cvd-sdk/blob/master/docs/drawing-geometry.md).
+
 ## Build or write your own
 
 Indicators are Rust crates compiled to `wasm32-unknown-unknown` against the
@@ -44,6 +56,7 @@ cargo build --locked --profile wasm-release --target wasm32-unknown-unknown \
 Local checks: `scripts/public-gate.sh /tmp/cvd-public-gate` (needs Rust, Node 22
 and `jq`). The real-Chromium smoke runs only when `CVD_WASM_HOST_DIR` points to a
 cvd-core host bundle; set `CVD_REQUIRE_BROWSER=1` to fail instead of skip.
+CI uses a frozen ABI v1 reference host (three checksum-verified files from an existing public image, not the current application). No Core checkout is required.
 Formal releases come from `vX.Y.Z` tags on `master`.
 
 To write your own indicator, follow the [authoring guide](docs/authoring.md).
