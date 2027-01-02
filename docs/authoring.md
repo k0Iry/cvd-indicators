@@ -52,15 +52,19 @@ rustflags = ["-C", "link-arg=--max-memory=536870912"]
 
 ## 2. Build and import
 
+Run from the new crate root, not from the examples checkout. Cargo searches for
+`.cargo/config.toml` from the working directory upward. A dependency's settings do
+not apply to your build; an explicit `RUSTFLAGS` can override the memory limit.
+
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo build --profile wasm-release --target wasm32-unknown-unknown
 # target/wasm32-unknown-unknown/wasm-release/my_range_indicator.wasm
 ```
 
-No wasm-bindgen, wasm-pack or JavaScript is involved. Import the file in the
-chart with **Indicators → Import**; it stays in your browser and nothing is
-uploaded.
+Commit the generated `Cargo.lock` and add `--locked` on subsequent builds.
+No wasm-bindgen, wasm-pack or JavaScript is required. In **Indicators → Import**,
+choose the file, enable it and check both outputs. The file stays in the browser.
 
 ## 3. Implement the contract
 
@@ -123,9 +127,12 @@ Bar indicators can also declare these types:
 - `color_param` on a line, band or marker names a declared `Color` parameter. It
   changes the drawing only, never the values.
 - The host owns the form, chart picking and drawing; the plugin only receives values.
-- A picked time is the last second of its bar and may not exist on another
-  timeframe, so compare with `bar.time >= anchor.time`. It does not request more
-  history: return `None` if the anchor is older than the supplied bars.
+- A picked time is the last second of its candle. For an exact anchor require
+  `bar.time == anchor.time`; do not silently move it to another candle. Use `>=`
+  only for an explicitly defined threshold. Return `None` if required history is absent.
+- On current hosts, eligible price overlays with `AnchorPoint` parameters can be
+  placed temporarily via **Indicators → Place** or saved per timeframe via **Draw**.
+  For geometry without a calculation, see [Drawing Tools](../README.md#drawing-tools).
 - **Host requirement:** the chart must support the declared chart vocabulary. SDK and host revisions are independent. Older hosts reject a module that declares any of these types. Modules
   using only the earlier types need no change.
 - The host also limits layout: 3 separate panes per indicator, and 5 panes and

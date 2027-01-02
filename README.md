@@ -1,42 +1,52 @@
 # cvd-indicators
 
-Public CVD, Flow and Order Book indicators and the Drawing Tools package for the CVD browser chart, built with the [public SDK](https://github.com/k0Iry/cvd-sdk). Each one is a single `.wasm` file that you import in your
-browser — no plugin is installed or run on the server.
+Download individual `.wasm` files for a CVD chart. They run in your browser.
+No Rust installation or server access is needed to **use** a plugin.
 
 ## Use
 
-1. Download the latest published `master` build (the rolling [`dev` pre-release](https://github.com/k0Iry/cvd-indicators/releases/tag/dev)):
-   - [`cvd_indicator_cvd.wasm`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/cvd_indicator_cvd.wasm) — cumulative volume delta line in its own pane.
-   - [`cvd_indicator_cvd_anchored.wasm`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/cvd_indicator_cvd_anchored.wasm) — optional companion: CVD since the UTC day or week start (Monday 00:00 UTC), `cum(bar) − cum(boundary)`, where the boundary value is the host-supplied period reference (`context.periods`): the same scope's established cumulative (source `cvd_usdt` / aggregate `ac`) of the exact canonical bar ending at `start − 1`. No warm-up, so `utc_week` works on every timeframe including 1m (one boundary lookup per period, never a week of bars). If the boundary bar is absent, invalid or unknown, the period stays empty (never 0, never inferred from an earlier bar); an unavailable lookup leaves the indicator waiting rather than showing a guess. Requires a cvd-core host with period references. The plain CVD line is unchanged.
-   - [`cvd_indicator_flow.wasm`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/cvd_indicator_flow.wasm) — per-bar delta histogram, buy/sell range and total volume.
-   - [`cvd_indicator_orderbook.wasm`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/cvd_indicator_orderbook.wasm) — live price ladder for the BTC/ETH spot and perpetual sources the server offers (Binance, Coinbase): rows per side, optional price grouping (exact decimal buckets: bids round down, asks up) and base or quote (notional) units. An optional tick group (`off`/1/5/10 × the exchange tick size of the current market) takes precedence over the manual price group while selected, without changing it: `off` resumes the stored manual group (or exact levels at 0). If the market's tick size is unavailable, tick grouping reports an error rather than falling back to the manual group. It shows resting displayed liquidity of the selected source only, within the supplied depth (upstream limits apply; unknown beyond it), and hides all levels while the book is syncing or stale.
-   - [`drawing_tools.wasm`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/drawing_tools.wasm) — nine drawing tools, from trend lines to risk and reward zones. See [Drawing Tools](#drawing-tools).
-2. Optional: compare the downloaded files with [`SHA256SUMS`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/SHA256SUMS); [`manifest.json`](https://github.com/k0Iry/cvd-indicators/releases/download/dev/manifest.json) names the source commit.
-3. In the chart click **Indicators → Import**, choose the file, then enable it. Drawing Tools has nothing to enable: its tools appear in **Draw**.
+1. Pick the files you need from the rolling [dev pre-release](https://github.com/k0Iry/cvd-indicators/releases/tag/dev):
 
-Imported indicators and their settings are stored in your browser for that
-site. If you clear site data or switch browser, import them again. CVD and Flow
-have no parameters.
+   | File | What it adds |
+   | --- | --- |
+   | [CVD](https://github.com/k0Iry/cvd-indicators/releases/download/dev/cvd_indicator_cvd.wasm) | Cumulative volume delta in its own pane |
+   | [Flow](https://github.com/k0Iry/cvd-indicators/releases/download/dev/cvd_indicator_flow.wasm) | Delta bars, buy/sell range and total volume |
+   | [Anchored CVD](https://github.com/k0Iry/cvd-indicators/releases/download/dev/cvd_indicator_cvd_anchored.wasm) | CVD since the start of the UTC day or week |
+   | [Order Book](https://github.com/k0Iry/cvd-indicators/releases/download/dev/cvd_indicator_orderbook.wasm) | Live bid and ask ladder for the selected source |
+   | [Drawing Tools](https://github.com/k0Iry/cvd-indicators/releases/download/dev/drawing_tools.wasm) | Nine tools including trend lines, channels and risk/reward zones |
 
-Upgrading: deeper book input (up to 5000 levels per side) needs an Order Book
-built against the updated SDK — download/rebuild it and import it again.
-Updating the server alone does not replace the plugin stored in your browser.
+2. Check your files against the matching [SHA256SUMS](https://github.com/k0Iry/cvd-indicators/releases/download/dev/SHA256SUMS).
+   [manifest.json](https://github.com/k0Iry/cvd-indicators/releases/download/dev/manifest.json) identifies the source commit.
+3. Choose **Indicators → Import**, select the file and enable the indicator.
+   For Drawing Tools, open **Draw** instead (**More → Draw** on small screens).
 
-`dev` updates after successful CI if that commit is still the latest on `master`.
-Download links may briefly return 404 during replacement; retry. For a fixed
-version, choose a `vX.Y.Z` tag on the [releases page](https://github.com/k0Iry/cvd-indicators/releases).
-Version v0.1.0 predates Order Book.
+The site remembers imports and settings in this browser profile. To update a plugin,
+import the newer file. Updating the server alone does not replace installed files.
+Clearing site data removes imports and drawings. CVD and Flow need no parameters.
 
-`cvd_indicator_example_range.wasm` in the same release is an **author example**
-(rolling high/low midline and range width). Regular users don't need it.
+### Reading the data
+
+- **Anchored CVD** subtracts the cumulative value on the exact bar ending one second
+  before midnight UTC (Monday for weeks). The host supplies that reference for the
+  same scope (`cvd_usdt` for Source, `ac` for Agg), so even 1m charts need no week-long
+  warm-up. This requires `context.periods`. A missing or invalid boundary leaves the
+  period empty; a pending lookup waits. Neither is zero. Plain CVD is unaffected.
+- **Order Book** shows displayed liquidity for one source, even with Agg on. The ladder
+  clears while syncing or stale. Depth beyond what the exchange supplied is unknown.
+  Select base or quote units. Price groups round bids down and asks up. A tick group
+  (1, 5 or 10 ticks) overrides the manual group; **off** restores it (0 = exact prices).
+  A missing tick size is an error, not a fallback. For up to 5,000 levels per side,
+  reimport an Order Book built with deeper-book support.
 
 ## Drawing Tools
 
-`drawing_tools.wasm` is published with the indicators. Import it once and choose a tool in **Draw**.
-It needs a chart that supports drawing geometry; an older one refuses the file and changes nothing.
+On hosts with a local drawing workspace, drawings survive a reload and follow the
+same instrument and Source/Agg mode across timeframes. Compatible style updates keep
+saved drawings. An incompatible replacement is rejected if it would change them.
+Confirming removal deletes the package's saved drawings across markets.
 
-Importing it again replaces the package and removes the drawings of this session, so save a
-screenshot first. Drawings are not kept across a reload either; the package is.
+Older hosts may only keep drawings until reload. Export a screenshot before upgrading
+from a session-only host. A host without geometry support rejects the file.
 
 To change a tool, edit [its declaration](examples/drawing-tools/src/lib.rs) and build the package from this repository root:
 
@@ -51,22 +61,32 @@ locked dependencies. See the [geometry guide](https://github.com/k0Iry/cvd-sdk/b
 
 ## Build or write your own
 
-Indicators are Rust crates compiled to `wasm32-unknown-unknown` against the
-public SDK pinned in `Cargo.toml`. To build this repository's modules:
+For a new plugin, follow the [authoring guide](docs/authoring.md). The optional
+[range example](https://github.com/k0Iry/cvd-indicators/releases/download/dev/cvd_indicator_example_range.wasm)
+plots a rolling midline and range width.
+
+To build this workspace, use the pinned Rust toolchain and [SDK](https://github.com/k0Iry/cvd-sdk).
+Run from the repository root so Cargo reads `.cargo/config.toml`:
 
 ```sh
+rustup target add wasm32-unknown-unknown
 cargo build --locked --profile wasm-release --target wasm32-unknown-unknown \
   -p cvd-indicator-cvd -p cvd-indicator-cvd-anchored -p cvd-indicator-flow -p cvd-indicator-orderbook -p cvd-indicator-example-range
 # target/wasm32-unknown-unknown/wasm-release/cvd_indicator_{cvd,cvd_anchored,flow,orderbook,example_range}.wasm
 ```
 
-Local checks: `scripts/public-gate.sh /tmp/cvd-public-gate` (needs Rust, Node 22
-and `jq`). The real-Chromium smoke runs only when `CVD_WASM_HOST_DIR` points to a
-cvd-core host bundle; set `CVD_REQUIRE_BROWSER=1` to fail instead of skip.
-CI uses a [frozen ABI v1 reference host](https://github.com/k0Iry/cvd-sdk/releases/tag/abi-v1-host-944c09a): three checksum-verified files from revision `944c09a63d13dc8bca5c0cac724ae9992e78ba7d`, published as a cvd-sdk pre-release. It is a fixed reference, not the current host, and is independent of the SDK crate pin. No host checkout or container image is required.
-Formal releases come from `vX.Y.Z` tags on `master`.
+Check with `bash scripts/public-gate.sh ../cvd-public-gate` (Rust, Clippy, Bash and
+`jq`). For the Chromium smoke test, also use Node 22, Chromium and set
+`CVD_WASM_HOST_DIR` to the host bundle. Set `CVD_REQUIRE_BROWSER=1` to require it.
+CI uses a [frozen ABI v1 host](https://github.com/k0Iry/cvd-sdk/releases/tag/abi-v1-host-944c09a),
+not the live app or the SDK dependency. No host checkout or image is required.
 
-To write your own indicator, follow the [authoring guide](docs/authoring.md).
+## Releases
+
+`dev` tracks the last published build, not necessarily the tip of `master`. Publication
+requires successful CI and a current tip. Retry a temporary 404 during replacement.
+For a fixed version use a [release tag](https://github.com/k0Iry/cvd-indicators/releases)
+(`vX.Y.Z` on `master`); v0.1.0 predates Order Book.
 
 ## License
 
